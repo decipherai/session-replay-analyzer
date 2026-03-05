@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { generateSystemPrompt } from "./prompts";
 import { type eventWithTime } from "@rrweb/types";
-import { ErrorData } from "./types";
+import { ErrorData, NavigationResult } from "./types";
 import { TextBlock } from "@anthropic-ai/sdk/resources";
 
 const openai = new OpenAI({
@@ -255,4 +255,94 @@ function getFirstEventWithID(events: eventWithTime[], idToFind: string) {
   }
 
   return [null, null];
+}
+
+/**
+ * Get the appropriate timestamp for player navigation, handling inactivity periods.
+ * When a step occurs during an inactivity period (no recorded events), this function
+ * finds the nearest valid event timestamp that the player can seek to.
+ *
+ * @param targetTimestamp - The desired timestamp to navigate to (e.g., when a step occurred)
+ * @param events - The list of rrweb events for the session
+ * @param preferBefore - If true, prefer the event before the target; if false, prefer after (default: true)
+ * @returns NavigationResult with the seekable timestamp and metadata
+ */
+export function getNavigationTimestamp(
+  targetTimestamp: number,
+  events: eventWithTime[],
+  preferBefore: boolean = true
+): NavigationResult {
+  if (!events || events.length === 0) {
+    return {
+      timestamp: targetTimestamp,
+      isInactivityPeriod: false,
+      offsetMs: 0,
+    };
+  }
+
+  // Sort events by timestamp to ensure correct ordering
+  const sortedEvents = [...events].sort((a, b) => a.timestamp - b.timestamp);
+
+  // Check if there's an exact match
+  const exactMatch = sortedEvents.find((e) => e.timestamp === targetTimestamp);
+  if (exactMatch) {
+    return {
+      timestamp: targetTimestamp,
+      isInactivityPeriod: false,
+      offsetMs: 0,
+    };
+  }
+
+  // Find the closest events before and after the target timestamp
+  let closestBefore: eventWithTime | null = null;
+  let closestAfter: eventWithTime | null = null;
+
+  for (const event of sortedEvents) {
+    if (event.timestamp < targetTimestamp) {
+      closestBefore = event;
+    } else if (event.timestamp > targetTimestamp && !closestAfter) {
+      closestAfter = event;
+      break;
+    }
+  }
+
+  // Determine if this is an inactivity period (gap > 1 second between events)
+  const INACTIVITY_THRESHOLD_MS = 1000;
+  let isInactivityPeriod = false;
+
+  if (closestBefore && closestAfter) {
+    const gapBetweenEvents = closestAfter.timestamp - closestBefore.timestamp;
+    isInactivityPeriod = gapBetweenEvents > INACTIVITY_THRESHOLD_MS;
+  }
+
+  // Choose the appropriate timestamp based on preference and availability
+  let resultTimestamp: number;
+  let offsetMs: number;
+
+  if (preferBefore && closestBefore) {
+    resultTimestamp = closestBefore.timestamp;
+    offsetMs = targetTimestamp - closestBefore.timestamp;
+  } else if (!preferBefore && closestAfter) {
+    resultTimestamp = closestAfter.timestamp;
+    offsetMs = closestAfter.timestamp - targetTimestamp;
+  } else if (closestBefore) {
+    resultTimestamp = closestBefore.timestamp;
+    offsetMs = targetTimestamp - closestBefore.timestamp;
+  } else if (closestAfter) {
+    resultTimestamp = closestAfter.timestamp;
+    offsetMs = closestAfter.timestamp - targetTimestamp;
+  } else {
+    // No events found, return the target timestamp
+    return {
+      timestamp: targetTimestamp,
+      isInactivityPeriod: false,
+      offsetMs: 0,
+    };
+  }
+
+  return {
+    timestamp: resultTimestamp,
+    isInactivityPeriod,
+    offsetMs,
+  };
 }
